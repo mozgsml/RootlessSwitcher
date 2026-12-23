@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,7 @@ func (p project) socket() string  { return p.runtime() + "/docker.sock" }
 func (p project) credentials() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(p.uid), Gid: uint32(p.gid), Groups: []uint32{uint32(p.gid)}}}
 }
+
 func (p project) serviceInstalled() bool {
 	path := p.home + "/.config/systemd/user/docker.service"
 	if os.Getuid() == 0 {
@@ -37,19 +39,26 @@ func (p project) serviceInstalled() bool {
 	st, e := os.Stat(path)
 	return e == nil && st.Mode().IsRegular()
 }
+
 func owner(fi os.FileInfo) int { return int(fi.Sys().(*syscall.Stat_t).Uid) }
 func (p project) checkSocket() error {
-	for _, path := range []string{p.runtime(), p.socket()} {
+	return checkEndpoint(p.runtime(), p.uid)
+}
+
+func checkEndpoint(dir string, uid int) error {
+	for _, path := range []string{dir, filepath.Join(dir, "docker.sock")} {
 		st, e := os.Lstat(path)
 		if e != nil {
-			return fmt.Errorf("%s: %w", tr("Rootless Docker unavailable", "Rootless Docker недоступен"), e)
+			return fmt.Errorf("Rootless Docker unavailable: %w", e)
 		}
-		if owner(st) != p.uid || (path == p.runtime() && (!st.IsDir() || st.Mode().Perm()&0077 != 0)) || (path == p.socket() && st.Mode()&os.ModeSocket == 0) {
+		if owner(st) != uid || (path == dir && (!st.IsDir() || st.Mode().Perm()&0077 != 0)) ||
+			(path != dir && (st.Mode()&os.ModeSocket == 0 || st.Mode().Perm()&0002 != 0)) {
 			return fmt.Errorf("%w: %s", denied, path)
 		}
 	}
 	return nil
 }
+
 func (p project) env(root bool, s selection) []string {
 	var out []string
 	if !root {
@@ -88,13 +97,14 @@ func accounts() ([]project, error) {
 		}
 		u, e1 := strconv.Atoi(f[2])
 		g, e2 := strconv.Atoi(f[3])
-		if e1 != nil || e2 != nil || u <= 0 || g <= 0 || !filepath.IsAbs(f[5]) || f[5] == "/" {
+		if e1 != nil || e2 != nil || u <= 0 || g <= 0 || u >= 1<<32-1 || g >= 1<<32-1 || !filepath.IsAbs(f[5]) || f[5] == "/" {
 			continue
 		}
 		ps = append(ps, project{f[0], filepath.Clean(f[5]), u, g})
 	}
 	return ps, nil
 }
+
 func ranges(path string) (map[string]bool, error) {
 	b, e := os.ReadFile(path)
 	if os.IsNotExist(e) {
@@ -117,6 +127,7 @@ func ranges(path string) (map[string]bool, error) {
 	}
 	return valid, nil
 }
+
 func discover(uid int) ([]project, error) {
 	all, e := accounts()
 	if e != nil {
@@ -160,16 +171,21 @@ func discover(uid int) ([]project, error) {
 			}
 		}
 		if homes[p.home] != 1 || ids[p.uid] != 1 {
-			return nil, fail("Ambiguous home or UID", "Неоднозначный домашний каталог или UID")
+			return nil, errors.New("Ambiguous home or UID")
+		}
+		if st.Mode().Perm()&0077 != 0 {
+			// A broken project must not prevent use of unrelated accounts.
+			continue
 		}
 		ps = append(ps, p)
 	}
 	return ps, nil
 }
+
 func inside(home, path string) bool { return path == home || strings.HasPrefix(path, home+"/") }
 
-var outside = fail("Project not found", "Проект не найден")
-var conflict = fail("Conflicting projects, specify files of one project", "Конфликт проектов, укажите файлы одного проекта")
+var outside = errors.New("Project not found")
+var conflict = errors.New("Conflicting projects, specify files of one project")
 
 func choose(ps []project, cwd string, paths []string) (project, error) {
 	var found project
@@ -198,6 +214,7 @@ func choose(ps []project, cwd string, paths []string) (project, error) {
 	}
 	return found, nil
 }
+
 func list(w io.Writer, ps []project) {
 	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	n := 0
@@ -206,13 +223,13 @@ func list(w io.Writer, ps []project) {
 			continue
 		}
 		if n == 0 {
-			fmt.Fprintln(t, tr("PROJECT\tUSER\tHOME", "ПРОЕКТ\tПОЛЬЗОВАТЕЛЬ\tКАТАЛОГ"))
+			fmt.Fprintln(t, "PROJECT\tUSER\tHOME")
 		}
 		fmt.Fprintf(t, "%s\t%s\t%s\n", filepath.Base(p.home), p.name, p.home)
 		n++
 	}
 	if n == 0 {
-		fmt.Fprintln(t, tr("No projects", "Нет проектов"))
+		fmt.Fprintln(t, "No projects")
 	}
 	t.Flush()
 }

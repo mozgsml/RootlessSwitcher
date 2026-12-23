@@ -38,6 +38,7 @@ func TestArguments(t *testing.T) {
 		}
 	}
 }
+
 func TestRouting(t *testing.T) {
 	dir := t.TempDir()
 	a := project{"a", dir + "/a", 101, 101}
@@ -85,6 +86,7 @@ func TestRouting(t *testing.T) {
 		t.Fatal(e, s)
 	}
 }
+
 func TestEnvironment(t *testing.T) {
 	p := project{"site1", "/srv/site1", 111, 222}
 	t.Setenv("ROOT_SECRET", "never")
@@ -103,6 +105,7 @@ func TestEnvironment(t *testing.T) {
 		t.Fatal(env)
 	}
 }
+
 func TestCreate(t *testing.T) {
 	for _, tc := range []struct{ args, home, login string }{
 		{"site", "/srv/site", "site"}, {"site --user ci --home-base=/opt", "/opt/site", "ci"}, {"--home /data/site", "/data/site", "site"},
@@ -118,19 +121,7 @@ func TestCreate(t *testing.T) {
 		}
 	}
 }
-func TestLocale(t *testing.T) {
-	for _, tc := range []struct {
-		all, msg, lang string
-		ru             bool
-	}{
-		{"", "ru_RU.UTF-8", "en", true}, {"C", "ru", "ru", false}, {"", "", "ru", true}, {"", "", "", false}, {"fr", "", "ru", false},
-	} {
-		m := map[string]string{"LC_ALL": tc.all, "LC_MESSAGES": tc.msg, "LANG": tc.lang}
-		if locale(func(k string) string { return m[k] }) != tc.ru {
-			t.Error(tc)
-		}
-	}
-}
+
 func TestSubIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ranges")
 	if e := os.WriteFile(path, []byte("a:100000:65536\nb:1:100\nx:0:65536\n"), 0600); e != nil {
@@ -157,6 +148,7 @@ func TestDockerSource(t *testing.T) {
 		t.Error("expected key rejection")
 	}
 }
+
 func TestSetupOptions(t *testing.T) {
 	o, e := parseOptions("setup", []string{"--non-interactive", "--home-base", "/data", "--install-deps", "--docker-repo"})
 	if e != nil || !o.repo || !o.install || !o.quiet || o.base != "/data" {
@@ -168,6 +160,7 @@ func TestSetupOptions(t *testing.T) {
 		}
 	}
 }
+
 func TestRedirectAndCustomSeparator(t *testing.T) {
 	s, e := parse([]string{"compose", "config"}, func(k string) string {
 		return map[string]string{"COMPOSE_PATH_SEPARATOR": ";", "COMPOSE_FILE": "a;b", "DOCKER_HOST": "unix:///run/user/5/docker.sock"}[k]

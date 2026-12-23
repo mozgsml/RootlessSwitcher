@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,8 @@ type selection struct {
 	files, sep   string
 }
 
-var redirect = fail("Explicit Docker endpoint or context conflicts with project", "Указанный демон или контекст Docker конфликтует с проектом")
-var invalid = fail("Invalid arguments", "Неверные параметры")
+var redirect = errors.New("Explicit Docker endpoint or context conflicts with project")
+var invalid = errors.New("Invalid arguments")
 
 func parse(a []string, get func(string) string) (selection, error) {
 	s := selection{sep: get("COMPOSE_PATH_SEPARATOR")}
@@ -134,6 +135,7 @@ func parse(a []string, get func(string) string) (selection, error) {
 	}
 	return s, nil
 }
+
 func (s selection) checkHost(p project) error {
 	for _, h := range s.hosts {
 		if h != "unix://"+p.socket() {
@@ -142,18 +144,21 @@ func (s selection) checkHost(p project) error {
 	}
 	return nil
 }
+
 func abs(cwd, v string) string {
 	if filepath.IsAbs(v) || v == "-" {
 		return v
 	}
 	return cwd + "/" + v
 }
+
 func canonical(cwd, v string) (string, error) {
 	if v == "-" {
 		return v, nil
 	}
 	return filepath.EvalSymlinks(abs(cwd, v))
 }
+
 func (s *selection) absolute(a []string, cwd string) error {
 	for _, r := range s.refs {
 		path, e := canonical(cwd, strings.TrimPrefix(a[r.index], r.prefix))

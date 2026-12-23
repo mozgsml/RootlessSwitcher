@@ -1,55 +1,44 @@
 # RootlessSwitcher
 
-RootlessSwitcher выбирает Docker по каталогу проекта. На одном сервере Debian у каждого проекта свой пользователь Linux и свой демон [Rootless Docker](https://docs.docker.com/engine/security/rootless/). Администратор переходит в нужный каталог и запускает привычные команды.
+Run ordinary Docker commands against the right project's Rootless Docker daemon on a shared Debian server. Each project has its own Linux account, home directory and daemon. RootlessSwitcher is a single Go executable. It runs on demand and needs no background service or project database.
 
-> **Предварительная версия.** Проверена на Debian 13 amd64 с systemd. Начните с отдельной тестовой машины. Требования описаны в [SPEC.md](SPEC.md).
+**Development build.** Start on a disposable machine. See the [specification](SPEC.md) and [security review](SECURITY.md) for the scope of the checks and remaining risks.
 
-## Зачем это нужно
+## Why use it?
 
-Представьте, что на сервере работают два сайта. У каждого свой Docker, но администратор подключается по SSH под одной учётной записью. Перед каждой командой приходится вспоминать, кому принадлежит сайт, переключать пользователя и выбирать сокет. Если забыть один шаг, можно увидеть чужие контейнеры или остановить другой сервис.
+Suppose you manage two sites from the same administrator SSH session. Switching accounts and exporting a socket path for each deployment is easy to forget. A command meant for one site can then act on the other site's containers.
 
-С RootlessSwitcher администратор под root сможет проверить оба сайта в одной сессии:
+With RootlessSwitcher, the working directory selects the project:
 
 ```bash
 cd /srv/site1 && docker ps
 cd /srv/site2 && docker ps
 ```
 
-Первая команда покажет контейнеры `site1`, вторая — `site2`. Обёртка определит владельца, переключится на него и запустит оригинальный Docker CLI с его сокетом. В штатном режиме она ничего не добавляет к выводу Docker, поэтому результат можно передавать дальше в скриптах CI.
+The first command lists containers for `site1`. The second lists those for `site2`. When invoked by root, the wrapper changes to the project owner's identity before executing Docker. A regular user can only use their own daemon. Successful routing adds nothing to Docker's output, including in CI pipelines.
 
-## Безопасность
+## Install on Debian with systemd
 
-В [режиме Rootless](https://docs.docker.com/engine/security/rootless/) демон и контейнеры работают без прав root на сервере. Это снижает риск для системы при уязвимости в Docker. При этом тот, кто управляет демоном проекта, может запускать контейнеры и подключать к ним файлы, доступные владельцу проекта.
-
-**Границы доступа задают права Linux.** Обёртка выбирает сокет, но её можно обойти, вызвав оригинальный CLI. Проектный пользователь входит по SSH без chroot и видит общедоступные файлы сервера. Для защиты соседних проектов важны права на их каталоги и сокеты. Сетевые правила администратор настраивает отдельно.
-
-- **Для CI** используйте отдельный SSH-ключ каждого проекта и вход под его владельцем. Не передавайте заданиям CI ключ администратора.
-- **Для файлов** оставьте права `0700` на домашних каталогах проектов. Проверьте также права на общие каталоги за их пределами. Только администратор должен иметь возможность заменить обёртку, её ссылку или конфигурацию.
-- **Для Unix-сокетов** подключайте к контейнеру только нужный сокет приложения. Доступ к сокету Docker позволяет управлять всем его демоном. Не передавайте контейнерам системный `/var/run/docker.sock`.
-- **Если системный Docker остаётся включённым**, не добавляйте проектных пользователей в [группу `docker`](https://docs.docker.com/engine/install/linux-postinstall/). Она даёт права уровня root. После переноса сервисов рекомендуем отключить системный демон и его сокет.
-
-## Установка на Debian с systemd
-
-Соберите пакет по инструкции ниже или после публикации скачайте его из [GitHub Releases](https://github.com/mozgsml/RootlessSwitcher/releases). Из каталога с пакетом выполните от root следующие команды, подставив фактическое имя файла:
+Build a local package as described below, or download one from [GitHub Releases](https://github.com/mozgsml/RootlessSwitcher/releases) when available. Run these commands as root, using the actual filename for your architecture:
 
 ```bash
-apt install ./rootless-switcher_0.1.0~dev5_amd64.deb
+apt install ./rootless-switcher_0.1.0~dev6_amd64.deb
 rootless-switcher setup
 ```
 
-Мастер предложит базовый каталог для новых проектов. Нажмите Enter, чтобы использовать `/srv`. Путь можно сразу задать через `rootless-switcher setup --home-base /data/projects`. Настройки сохраняются в `/etc/rootless-switcher/config.json`.
+Press Enter to use `/srv` for new projects. To set a different default immediately, run `rootless-switcher setup --home-base /data/projects`. Settings live in `/etc/rootless-switcher/config.json`.
 
-Мастер запрашивает согласие на установку недостающих пакетов. Если Docker CE недоступен в APT, для подключения [официального источника Docker](https://docs.docker.com/engine/install/debian/) нужно отдельное согласие. Ключ подписи хранится в поле `Signed-By` файла `/etc/apt/sources.list.d/rootless-switcher-docker.sources`. Установка пакетов Docker может запустить системный демон.
+The wizard asks before installing missing packages. If APT cannot locate Docker CE, the wizard separately offers to add [Docker's Debian repository](https://docs.docker.com/engine/install/debian/). The signing key is scoped to the source in `/etc/apt/sources.list.d/rootless-switcher-docker.sources`. Installation of Docker packages may start the system daemon.
 
-Для автоматизации используйте `--non-interactive`. Флаг `--install-deps` разрешает установку зависимостей, `--docker-repo` — подключение источника Docker при необходимости. Без терминала мастер не отключает системный Docker.
+**Stopping the system daemon can interrupt running containers.** The wizard asks separately before disabling the system service and socket. Leave them running while you migrate workloads. The wrapper does not migrate containers and never falls back to system Docker when a project daemon fails.
 
-Если на сервере уже работает системный Docker от root, мастер предложит его отключить. **Остановка системного Docker может прервать работу контейнеров.** Если они нужны, оставьте его включённым до завершения переноса. Обёртка не переносит существующие контейнеры и не переключается на системный демон при сбое.
+For unattended setup, `--non-interactive` disables prompts. Add `--install-deps` to allow package installation and `--docker-repo` to allow adding Docker's repository if needed. Unattended setup leaves running system services enabled.
 
-После настройки откройте новую сессию или сбросьте кеш команд Bash через `hash -r`. Проверьте `command -v docker`. Ожидаемый путь — `/usr/local/bin/docker`. Путь `/usr/bin/docker` ведёт к оригинальному CLI в обход обёртки.
+Open a fresh shell or run `hash -r` in Bash. Check that `command -v docker` prints `/usr/local/bin/docker`. The original CLI remains at `/usr/bin/docker` and bypasses the wrapper.
 
-## Создание первого проекта
+## Create a project
 
-Выполните от root при стандартной базе `/srv`:
+As root, with the default base directory:
 
 ```bash
 docker rootless create site1
@@ -57,64 +46,77 @@ docker rootless list
 cd /srv/site1 && docker ps
 ```
 
-Команда `create` создаёт пользователя `site1`, домашний каталог `/srv/site1` и настраивает автозапуск его Rootless Docker. Для уже занятого логина или существующего каталога создание остановится. Список проектов доступен только root.
+This creates the local account `site1` and home `/srv/site1`, provisions Rootless Docker and enables startup without an interactive login. Existing accounts and directories are never adopted. Only root can list projects.
 
-| Задача | Команда |
+| Task | Command |
 |---|---|
-| Проверить выбранный логин, каталог и сокет из проекта | `docker rootless info` |
-| Проверить выбор по файлу без запуска Compose | `docker rootless info compose -f /srv/site1/compose.yaml` |
-| Посмотреть базовый каталог | `docker rootless config get home-base` |
-| Изменить базу для будущих проектов | `docker rootless config set home-base /data/projects` |
-| Создать один проект в `/mnt/apps/site2` | `docker rootless create site2 --home-base /mnt/apps` |
-| Указать полный путь и отдельный логин | `docker rootless create --home /opt/services/api --user ci-api` |
+| Inspect the selected owner, directory and socket | `docker rootless info` |
+| Preview selection for a Compose file | `docker rootless info compose -f /srv/site1/compose.yaml` |
+| Check the default base | `docker rootless config get home-base` |
+| Set the base for future projects | `docker rootless config set home-base /data/projects` |
+| Create one project under a different base | `docker rootless create site2 --home-base /mnt/apps` |
+| Set the full path and a different login | `docker rootless create --home /opt/services/api --user ci-api` |
 
-Флаги `--home-base` и `--home` действуют только для одного проекта. Выберите один из них. Смена базы не перемещает существующие проекты.
+Choose either `--home-base` or `--home` when creating a project. Neither option changes the saved default. Changing the default leaves existing projects in place.
 
-## Docker Compose, SSH и CI
+## Compose, SSH and CI
 
-Поместите файлы приложения и `compose.yaml` в `/srv/site1`. Убедитесь, что пользователь `site1` может читать их. Запустите приложение и проверьте состояние сервисов:
+Put the application and its `compose.yaml` in `/srv/site1`. Make sure the project owner can read them.
 
 ```bash
 cd /srv/site1 && docker compose up -d
 docker compose -f /srv/site1/compose.yaml ps
 ```
 
-Явный путь к Compose-файлу имеет приоритет над текущим каталогом. Вторая команда работает из любой папки. Если несколько параметров `-f` указывают на разные проекты, обёртка остановит команду.
+Explicit Compose paths take precedence over the current directory. The second command works from outside the project. Files belonging to different projects in the same command cause an error.
 
-Для CI настройте вход по SSH под пользователем проекта. Замените `server` именем своего сервера:
+Configure SSH public key access for the project account separately. Replace `server` with your hostname:
 
 ```bash
 ssh site1@server 'cd /srv/site1 && docker compose -f compose.yaml up -d'
 ssh site1@server 'docker compose -f /srv/site1/compose.yaml ps'
 ```
 
-Обычный пользователь работает только со своим Docker. Для подключения Unix-сокета через Compose укажите путь на сервере, доступный пользователю проекта. Путь монтирования не влияет на выбор проекта.
+To bind-mount an application socket, specify its path on the server. Check access for both the project account and the mapped container user. Mount paths do not select a project.
 
-## Ограничения
+## Security
 
-- Поддерживаются локальные учётные записи из `/etc/passwd` и файловые системы с расширенными атрибутами `trusted.*`. При создании проекта записывается метка `trusted.rootless_switcher`. При резервном копировании сохраняйте расширенные атрибуты. Перенос каталога вручную нарушит привязку.
-- База проектов и родительские каталоги должны принадлежать root без записи для группы и остальных пользователей. При ошибке создания после `useradd` проверьте созданную учётную запись и состояние службы. Автоматического удаления данных нет.
-- Переключение Docker через `-H`, `--context` и `--config` отключено. При запуске от root окружение очищается. Передавайте настройки приложения через файлы проекта. При выборе проекта извне обёртка переводит пути Compose в абсолютные и переходит в домашний каталог владельца.
-- Для выбора проекта по Compose укажите локальные файлы через `-f`, `--project-directory` или переменную окружения `COMPOSE_FILE`. Обёртка не читает настройки из `.env` для выбора владельца. Для `-f -` перейдите в каталог проекта.
+[Rootless Docker](https://docs.docker.com/engine/security/rootless/) runs the daemon and containers without host root privileges. Anyone controlling a project daemon can still run containers and mount files accessible to that account.
 
-## Если команда не сработала
+- Use separate SSH keys for each project in CI. Keep administrator credentials out of build jobs.
+- Keep project homes at `0700`. Restrict shared directories and sockets outside the home separately. Only root should be able to replace the wrapper, symlink or configuration.
+- Mount only the application socket the container needs. Do not mount the system Docker socket into project containers. A Docker socket grants control of the corresponding daemon.
+- Keep project users out of the system [docker group](https://docs.docker.com/engine/install/linux-postinstall/). Membership grants root-level privileges. Disable the system daemon and socket after migrating workloads.
 
-| Симптом | Что проверить |
+Linux permissions enforce access control. A user can invoke the original CLI directly. SSH sessions are ordinary shell sessions without chroot, and world-readable host files remain visible. Set network policies separately.
+
+## Troubleshooting
+
+| Symptom | Action |
 |---|---|
-| Предупреждение о режиме Rootless | Перейдите в каталог проекта или укажите Compose-файл через `-f`. Для root предупреждение также содержит список проектов. |
-| Нет доступа к проекту | Проверьте логин SSH и права на каталог и файлы проекта. |
-| Демон недоступен | Войдите по SSH под владельцем проекта и проверьте `systemctl --user status docker`. |
-| В CI запускается оригинальный Docker | Проверьте `command -v docker` в той же SSH-сессии и порядок каталогов в `PATH`. |
+| Rootless-only warning | Enter the project directory or specify a Compose file with `-f`. Root also sees a project list. |
+| Access denied or missing project | Check the login, home ownership and permissions, local account, subordinate IDs and extended attributes. |
+| Daemon unavailable | Log in as the project owner and run `systemctl --user status docker`. |
+| CI uses a different Docker | Check `command -v docker` and `PATH` in the same SSH session. |
+| Endpoint conflict | Remove custom endpoint flags and check `DOCKER_CONTEXT` and `DOCKER_HOST`. |
 
-## Обновление и удаление
+## Limitations
 
-Для обновления скачайте новый пакет и повторите `apt install ./имя-файла.deb`. Повторно запускать мастер не требуется.
+- Projects use local accounts from `/etc/passwd`. The filesystem must support `trusted.*` extended attributes. Preserve `trusted.rootless_switcher` in backups. Moving a home by hand invalidates its binding.
+- The base and its ancestors must belong to root and disallow group and other writes. If setup fails after `useradd`, inspect the partial account and user service. The wrapper keeps existing data.
+- Global `-H`, `--context` and `--config` overrides are blocked. The wrapper strips administrator environment variables except for a small allowlist. Supply application settings through project files. When root selects a project from another directory, Compose paths are resolved before switching to the owner's home.
+- Use local Compose files, `--project-directory` or the exported `COMPOSE_FILE` variable. The wrapper does not parse `.env` for project selection. For stdin via `-f -`, run from the project directory.
+- Wrapper messages are in English. Docker, Compose and external system utilities retain their own output.
 
-Перед удалением проверьте цель ссылки командой `readlink /usr/local/bin/docker`. Удалите ссылку только если она ведёт к установленному RootlessSwitcher. Затем удалите пакет командой `apt remove rootless-switcher`. Проверьте, какой Docker теперь запускают скрипты CI. После удаления обёртки автоматический выбор сокета прекратится.
+## Upgrade and remove
 
-## Сборка и проверки
+Install the newer local package with `apt install ./<package-file>.deb`, substituting the filename. Setup does not need to run again.
 
-Понадобятся Linux, Go 1.22 или новее, Make и dpkg-deb. Из корня проекта выполните:
+Before removing the package, inspect `readlink /usr/local/bin/docker`. Remove that symlink only if it points to `/usr/bin/rootless-switcher`. Then run `apt remove rootless-switcher`. Check which Docker your CI jobs now invoke. Accounts, project data, user services and configured Docker package sources remain in place.
+
+## Build and test
+
+Use Linux, Go 1.26.12 or a newer patched toolchain, Make and dpkg-deb.
 
 ```bash
 make test
@@ -122,6 +124,6 @@ make deb
 make deb ARCH=arm64
 ```
 
-Файлы появятся в `dist/`. Для проверки после установки и настройки на **одноразовой Debian VM** выполните от root `bash tests/debian-smoke.sh --disposable-vm`. Сценарий создаёт двух пользователей, запускает их демоны и скачивает образ BusyBox. Учётные записи сохраняются до удаления VM.
+Find the packages and standalone binaries in `dist/`. On a **disposable Debian VM only**, run `bash tests/debian-smoke.sh --disposable-vm` as root after setup. It creates two accounts, provisions their daemons and pulls BusyBox. Discard the VM after testing.
 
-На Debian 13 amd64 с реальными Rootless Docker проверены создание проектов, выбор по каталогу и файлам, запуск Compose по SSH, сборка образа, ввод через конвейер, интерактивный терминал, отказ при остановленном демоне и доступ к Unix-сокету приложения из контейнеров. Пакет ARM64 собран без запуска на ARM.
+Development testing on Debian 13 amd64 with real Rootless Docker covered account creation, directory and Compose selection, SSH deployments, image builds, piped input, interactive terminals, stopped daemons and Unix socket access from containers. The arm64 package was cross-compiled. Runtime tests on arm64 are pending.

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,21 +16,25 @@ import (
 // Docker CE packages are not shipped in the base Debian archive. Limit trust
 // in the vendor's public key to this one source, without apt-key.
 const vendor = "https://download.docker.com/linux/debian"
+
+// Docker Release (CE deb), fingerprint 9DC858229FC7DD38854AE2D88D81803C0EBFCD88.
+// Review key rotations before changing the digest of the complete armored file.
+const vendorKeySHA256 = "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
 const aptDir = "/etc/apt/sources.list.d"
 const source = aptDir + "/rootless-switcher-docker.sources"
 
 func dockerSource(release, key, arch string) (string, error) {
-	codename := ""
+	codename, distro := "", ""
 	for _, line := range strings.Split(release, "\n") {
 		k, v, _ := strings.Cut(line, "=")
 		if k == "VERSION_CODENAME" {
 			codename = strings.Trim(v, "\"")
 		}
-		if k == "ID" && strings.Trim(v, "\"") != "debian" {
-			return "", invalid
+		if k == "ID" {
+			distro = strings.Trim(v, "\"")
 		}
 	}
-	if !regexp.MustCompile("^[a-z]+$").MatchString(codename) || (arch != "amd64" && arch != "arm64") {
+	if distro != "debian" || !regexp.MustCompile("^[a-z]+$").MatchString(codename) || (arch != "amd64" && arch != "arm64") {
 		return "", invalid
 	}
 	key = strings.TrimSpace(strings.ReplaceAll(key, "\r\n", "\n"))
@@ -43,9 +49,9 @@ func ensureDockerSource(o options) error {
 	if data, e := system("/usr/bin/apt-cache", "show", "--no-all-versions", "docker-ce-rootless-extras").Output(); e == nil && strings.HasPrefix(string(data), "Package: docker-ce-rootless-extras\n") {
 		return nil
 	}
-	msg := tr("Docker CE packages unavailable. Add the official Docker repository and its signing key?", "Пакеты Docker CE недоступны. Подключить официальный репозиторий Docker и его ключ подписи?")
+	msg := "Docker CE packages unavailable. Add the official Docker repository and its signing key?"
 	if !o.repo && (o.quiet || !confirm(msg+" "+vendor)) {
-		return fail("Configure the Docker APT source or pass --docker-repo", "Настройте источник пакетов Docker или укажите --docker-repo")
+		return errors.New("Configure the Docker APT source or pass --docker-repo")
 	}
 	if e := secureDir(aptDir, false); e != nil {
 		return e
@@ -63,9 +69,12 @@ func ensureDockerSource(o options) error {
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %s", vendor, res.Status)
 	}
-	key, e := io.ReadAll(io.LimitReader(res.Body, 65536))
+	key, e := io.ReadAll(io.LimitReader(res.Body, 65537))
 	if e != nil {
 		return e
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(key)) != vendorKeySHA256 {
+		return errors.New("Docker signing key differs from the reviewed key. Check for key rotation before adding the Docker repository")
 	}
 	data, e := dockerSource(string(release), string(key), runtime.GOARCH)
 	if e != nil {
@@ -89,6 +98,6 @@ func ensureDockerSource(o options) error {
 	if e = os.Link(f.Name(), source); e != nil {
 		return e
 	}
-	fmt.Println(tr("Added Docker source", "Добавлен источник Docker"), source)
+	fmt.Println("Added Docker source", source)
 	return visible(system("/usr/bin/apt-get", "update"))
 }

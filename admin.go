@@ -75,9 +75,11 @@ func parseOptions(cmd string, a []string) (options, error) {
 	}
 	return o, nil
 }
+
 func validPath(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsAny(path, ":\n\r\t\x00")
 }
+
 func (o options) target(base string) (string, string, error) {
 	if o.base != "" {
 		base = o.base
@@ -122,6 +124,7 @@ func secureDir(path string, missing bool) error {
 		}
 	}
 }
+
 func config() (map[string]json.RawMessage, string, error) {
 	m := map[string]json.RawMessage{}
 	base := "/srv"
@@ -156,6 +159,7 @@ func config() (map[string]json.RawMessage, string, error) {
 	}
 	return m, base, nil
 }
+
 func saveBase(base string) error {
 	if !validPath(base) {
 		return invalid
@@ -192,6 +196,7 @@ func saveBase(base string) error {
 	}
 	return os.Rename(f.Name(), configPath)
 }
+
 func admin(a []string) error {
 	if os.Getuid() != 0 {
 		return denied
@@ -251,23 +256,26 @@ func ask(msg string) (string, error) {
 	line, e := reader.ReadString('\n')
 	return strings.TrimSpace(line), e
 }
+
 func confirm(msg string) bool {
 	a, e := ask(msg + " [y/N]")
 	if e != nil {
 		return false
 	}
 	switch strings.ToLower(a) {
-	case "y", "yes", "д", "да":
+	case "y", "yes":
 		return true
 	}
 	return false
 }
+
 func system(path string, args ...string) *exec.Cmd {
 	c := exec.Command(path, args...)
 	c.Dir = "/"
 	c.Env = []string{"PATH=" + safePath, "HOME=/root", "LANG=C.UTF-8", "DEBIAN_FRONTEND=noninteractive"}
 	return c
 }
+
 func visible(c *exec.Cmd) error {
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr

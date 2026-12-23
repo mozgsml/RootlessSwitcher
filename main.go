@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -17,28 +17,7 @@ const (
 	safePath = "/usr/bin:/usr/sbin:/bin:/sbin"
 )
 
-var russian = locale(os.Getenv)
-
-func locale(get func(string) string) bool {
-	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if v := get(k); v != "" {
-			if i := strings.IndexAny(v, "_.@-"); i >= 0 {
-				v = v[:i]
-			}
-			return strings.EqualFold(v, "ru")
-		}
-	}
-	return false
-}
-func tr(en, ru string) string {
-	if russian {
-		return ru
-	}
-	return en
-}
-func fail(en, ru string) error { return errors.New(tr(en, ru)) }
-
-var denied = fail("Access denied", "Доступ запрещён")
+var denied = errors.New("Access denied")
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -46,8 +25,9 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func run(a []string) error {
-	if os.Geteuid() != os.Getuid() {
+	if os.Geteuid() != os.Getuid() || os.Getegid() != os.Getgid() {
 		return denied
 	}
 	if filepath.Base(os.Args[0]) != "docker" {
@@ -63,7 +43,7 @@ func run(a []string) error {
 			return route(a[2:], true)
 		}
 		if len(a) == 1 || a[1] == "--help" || a[1] == "help" {
-			fmt.Println(tr("Show selected project", "Показать выбранный проект"), "— docker rootless info [compose -f FILE]")
+			fmt.Println("Show selected project: docker rootless info [compose -f FILE]")
 			if os.Getuid() == 0 {
 				fmt.Println("rootless-switcher setup [--home-base DIR] [--non-interactive] [--install-deps] [--docker-repo]\ndocker rootless list\ndocker rootless create [PROJECT] [--user LOGIN] [--home-base DIR | --home DIR]\ndocker rootless config get home-base\ndocker rootless config set home-base DIR")
 			}
@@ -93,7 +73,7 @@ func route(args []string, info bool) error {
 	}
 	p, err := choose(projects, cwd, sel.paths)
 	if errors.Is(err, outside) {
-		fmt.Fprintln(os.Stderr, tr("Docker via RootlessSwitcher runs in Rootless mode only. Enter a project directory or specify a Compose file with -f.", "Docker через RootlessSwitcher работает только в режиме Rootless. Перейдите в каталог проекта или укажите Compose-файл через -f."))
+		fmt.Fprintln(os.Stderr, "Docker via RootlessSwitcher runs in Rootless mode only. Enter a project directory or specify a Compose file with -f.")
 		if os.Getuid() == 0 {
 			list(os.Stderr, projects)
 			fmt.Fprintln(os.Stderr, "docker rootless list")
@@ -141,14 +121,21 @@ func route(args []string, info bool) error {
 		return err
 	}
 	if !p.serviceInstalled() {
-		return fail("Missing user docker.service", "Не настроена пользовательская служба docker.service")
+		return errors.New("Missing user docker.service")
 	}
 	if info {
-		fmt.Printf("%s: %s (%d)\n%s: %s\n%s: %s\n", tr("User", "Пользователь"), p.name, p.uid, tr("Home", "Каталог"), p.home, tr("Socket", "Сокет"), p.socket())
+		fmt.Printf("User: %s (%d)\nHome: %s\nSocket: %s\n", p.name, p.uid, p.home, p.socket())
 		return nil
 	}
 	if err = p.checkSocket(); err != nil {
 		return err
+	}
+	// no_new_privs is thread-local and must apply to the exec below. Do
+	// not set it during setup, where newuidmap and newgidmap need setuid.
+	runtime.LockOSThread()
+	const prSetNoNewPrivs = 38
+	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("cannot restrict exec privileges: %w", errno)
 	}
 	return syscall.Exec(cli, append([]string{"docker"}, args...), p.env(root, sel))
 }

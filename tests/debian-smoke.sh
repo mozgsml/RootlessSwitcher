@@ -29,7 +29,13 @@ services:
     command: ["sleep","300"]
 YAML
     docker ps
-    docker rootless info
+    LC_ALL=C docker rootless info | grep -F "Home: $home"
+    account=$(stat -c %U .)
+    if id -Gn "$account" | grep -qw docker; then exit 1; fi
+    for path in /usr/local/bin /usr/bin/rootless-switcher /etc/rootless-switcher/config.json /run/docker.sock; do
+        runuser -u "$account" -- test ! -w "$path"
+    done
+    test "$(runuser -u "$account" -- docker rootless --help)" = "Show selected project: docker rootless info [compose -f FILE]"
 done
 cd "$base/rsone"
 docker compose up -d
@@ -41,7 +47,7 @@ expect_failure docker -H unix:///run/docker.sock ps
 expect_failure env DOCKER_CONTEXT=other docker ps
 expect_failure runuser -u rsone -- docker rootless list
 expect_failure runuser -u rsone -- docker rootless create another
-expect_failure runuser -u rstwo -- docker compose -f "$base/rsone/compose.yaml" ps
+(cd "$base/two" && expect_failure runuser -u rstwo -- docker compose -f "$base/rsone/compose.yaml" ps)
 test "$(runuser -u rsone -- docker compose ps -q app)" = "$(docker compose ps -q app)"
 test "$(printf hello | docker run --rm -i busybox:1.37 cat)" = hello
 rc=0
