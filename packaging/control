@@ -1,0 +1,9 @@
+Package: rootless-switcher
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: RootlessSwitcher <mozgsml@users.noreply.github.com>
+Section: admin
+Priority: optional
+Depends: systemd, passwd, libc-bin
+Description: Select a per-project Rootless Docker daemon on Debian
+ Run rootless-switcher setup as root to enable the Docker CLI wrapper.
